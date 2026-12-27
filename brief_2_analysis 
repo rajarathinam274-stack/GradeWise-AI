@@ -1,0 +1,38 @@
+# Brief 2 + V2: Error audit and fixes for Bike Share demand
+import pandas as pd, numpy as np
+import matplotlib.pyplot as plt
+from sklearn.linear_model import Ridge
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+
+df = pd.read_csv("day.csv", parse_dates=["dteday"]).sort_values("dteday")
+df["rolling_cnt_14"] = df["cnt"].shift(1).rolling(14).mean()
+df["bad_weather_shock"] = ((df.weathersit>=2) & (df.hum>0.75)).astype(int)
+df["hum_x_weathersit"] = df.hum * df.weathersit
+df["holiday_demand_scale"] = df.is_holiday * df.rolling_cnt_14
+df = df.dropna().reset_index(drop=True)
+
+BASE = ["temp","hum","windspeed","weathersit","season","workingday","is_holiday","rolling_cnt_14"]
+V2 = BASE + ["bad_weather_shock","hum_x_weathersit","holiday_demand_scale"]
+
+def run(feats, label):
+    train = df[df.dteday.dt.year==2011]; test = df[df.dteday.dt.year==2012].copy()
+    sc = StandardScaler().fit(train[feats])
+    m = Ridge(alpha=1.0).fit(sc.transform(train[feats]), train["cnt"])
+    test["pred"] = m.predict(sc.transform(test[feats]))
+    test["err"] = (test.cnt-test.pred).abs()
+    print(f"{label}: MAE={mean_absolute_error(test.cnt,test.pred):.1f} RMSE={np.sqrt(mean_squared_error(test.cnt,test.pred)):.1f}")
+    return test
+
+t0 = run(BASE, "Before (v1.0)")
+print(t0.groupby("weathersit").agg(n=("cnt","size"), MAE=("err","mean")).round(1))
+print(t0.sort_values("err",ascending=False).head(15)[["dteday","cnt","pred","err","weathersit","is_holiday"]].to_string(index=False))
+
+t1 = run(V2, "After V2 (Fix1+Fix2)")
+print(t1.groupby("weathersit").agg(n=("cnt","size"), MAE=("err","mean")).round(1))
+print("Disparity:", t1.groupby("weathersit")["err"].mean().max()/t1.groupby("weathersit")["err"].mean().min())
+
+plt.figure(figsize=(10,4))
+plt.subplot(1,2,1); plt.scatter(t1.cnt, t1.pred); plt.title("Pred vs Actual (V2)")
+plt.subplot(1,2,2); t1.groupby("weathersit")["err"].mean().plot(kind="bar"); plt.title("MAE by weathersit")
+plt.tight_layout(); plt.savefig("brief2_plots.png", dpi=150)
